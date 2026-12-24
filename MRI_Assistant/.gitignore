@@ -11,3 +11,4 @@ dataset/
 *.jpeg
 *.png
 MRI_Assistant/dataset/
+MRI_Assistant/models/mri_model.joblib
