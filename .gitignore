@@ -1,1 +1,9 @@
 MRI_Assistant/dataset/
+__pycache__/
+*.pyc
+.venv/
+.venv-1/
+.env
+*.db
+*.sqlite
+*.sqlite3
