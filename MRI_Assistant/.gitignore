@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.venv/
+mri_history.db
+models/*.joblib
+.DS_Store
