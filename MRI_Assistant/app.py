@@ -2,6 +2,7 @@
 from datetime import datetime
 from html import escape as html_escape
 import io
+import re
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -9,6 +10,12 @@ import pandas as pd
 import streamlit as st
 
 from backend import get_history, load_model_bundle, predict_image, save_history
+from groq_service import (
+    AI_REPORT_DISCLAIMER,
+    GroqServiceError,
+    generate_explanation,
+    is_groq_api_key_configured,
+)
 
 try:
     from reportlab.lib.pagesizes import letter
@@ -51,6 +58,24 @@ light_mode = st.sidebar.toggle("Light Mode", value=False, key="light_mode")
 theme = {
     "background": "#F1F7FC" if light_mode else "#061321",
     "sidebar": "#FFFFFF" if light_mode else "#091A2A",
+    "sidebar_gradient_start": "#07152F" if light_mode else "#08172B",
+    "sidebar_gradient_mid": "#0A2C68" if light_mode else "#0B3345",
+    "sidebar_gradient_end": "#123D68" if light_mode else "#101E3D",
+    "nav_active_start": "rgba(20, 169, 236, .5)" if light_mode else "rgba(25, 197, 205, .24)",
+    "nav_active_end": "rgba(71, 97, 226, .64)" if light_mode else "rgba(72, 101, 225, .28)",
+    "sidebar_heading": "#FFFFFF" if light_mode else "#F4FBFF",
+    "sidebar_text": "#F5FBFF" if light_mode else "#E7F4FA",
+    "sidebar_icon": "#8CF4FF" if light_mode else "#E7F4FA",
+    "sidebar_muted": "#C5DDF0" if light_mode else "#9CB7C8",
+    "sidebar_accent": "#8CF4FF" if light_mode else "#4CDCF5",
+    "sidebar_accent_soft": "rgba(140,244,255,.2)" if light_mode else "#123A4B",
+    "sidebar_brand_subtitle": "#FFFFFF" if light_mode else "#4CDCF5",
+    "sidebar_border": "rgba(133, 220, 255, .3)" if light_mode else "#123A4B",
+    "sidebar_surface_start": "rgba(255,255,255,.06)" if light_mode else "#0C2032",
+    "sidebar_surface_end": "rgba(78,191,255,.14)" if light_mode else "#123A4B",
+    "sidebar_track": "rgba(113, 211, 255, .3)" if light_mode else "#102B40",
+    "sidebar_hover": "rgba(95, 205, 255, .14)" if light_mode else "#102B40",
+    "sidebar_item_border": "rgba(136,220,255,.35)" if light_mode else "#1D4056",
     "surface": "#FFFFFF" if light_mode else "#0C2032",
     "surface_alt": "#EAF3FA" if light_mode else "#102B40",
     "border": "#D6E4EE" if light_mode else "#1D4056",
@@ -62,6 +87,14 @@ theme = {
     "button_text": "#FFFFFF" if light_mode else "#04202C",
     "scheme": "light" if light_mode else "dark",
 }
+review_text = "#183246" if light_mode else theme["text"]
+review_heading = "#102D43" if light_mode else theme["heading"]
+review_muted = "#4B6070" if light_mode else "#B2C8D6"
+review_accent = "#006B82" if light_mode else theme["accent"]
+review_success_background = "#EAF8EF" if light_mode else "#103A28"
+review_success_border = "#22A447" if light_mode else "#3AC977"
+review_success_text = "#14532D" if light_mode else "#C8F7D9"
+review_success_icon = "#15803D" if light_mode else "#5EE38C"
 
 st.markdown(
     f"""
@@ -77,38 +110,69 @@ st.markdown(
         max-width: 1440px;
         padding: 2rem 2.4rem 3rem;
     }}
-    section[data-testid="stSidebar"],
-    section[data-testid="stSidebar"] > div {{
-        background: {theme["sidebar"]};
-        border-right: 1px solid {theme["border"]};
+    section[data-testid="stSidebar"] {{
+        min-width: 275px;
+        background: linear-gradient(158deg, {theme["sidebar_gradient_start"]} 0%, {theme["sidebar_gradient_mid"]} 55%, {theme["sidebar_gradient_end"]} 100%);
+        border-right: 1px solid {theme["sidebar_border"]};
+        box-shadow: 12px 0 34px rgba(2, 14, 30, .14);
     }}
-    section[data-testid="stSidebar"] {{ min-width: 275px; }}
+    section[data-testid="stSidebar"] > div {{
+        background: transparent;
+    }}
     .brand-lockup {{
         display: flex;
         align-items: center;
-        gap: 12px;
-        padding: 9px 5px 20px;
-        color: {theme["heading"]};
+        gap: 13px;
+        padding: 12px 6px 22px;
+        color: {theme["sidebar_heading"]};
     }}
-    .brand-lockup strong {{ display: block; font-size: 1.15rem; letter-spacing: .01em; }}
-    .brand-lockup small {{ display: block; color: {theme["muted"]}; margin-top: 3px; }}
+    .brand-lockup strong {{
+        display: block;
+        color: {theme["sidebar_heading"]};
+        font-size: 1.02rem;
+        font-weight: 760;
+        line-height: 1.3;
+        letter-spacing: -.015em;
+    }}
+    .brand-lockup small {{
+        display: block;
+        color: {theme["sidebar_brand_subtitle"]};
+        margin-top: 5px;
+        font-size: .68rem;
+        font-weight: 700;
+        letter-spacing: .11em;
+        text-transform: uppercase;
+    }}
     .brand-mark {{
+        position: relative;
         display: grid;
         place-items: center;
+        flex: 0 0 48px;
         width: 48px;
         height: 48px;
-        border-radius: 15px;
-        background: linear-gradient(145deg, {theme["accent"]}, #61C7DC);
+        border: 1px solid rgba(116, 239, 255, .55);
+        border-radius: 16px;
+        background: linear-gradient(140deg, #31D5D0, #168EBB 58%, #526EF3);
         color: #FFFFFF;
         font-size: .86rem;
         font-weight: 800;
         letter-spacing: .04em;
-        box-shadow: 0 8px 20px rgba(8, 127, 131, .2);
+        text-shadow: 0 1px 4px rgba(0, 27, 44, .36);
+        box-shadow: 0 0 21px rgba(47, 218, 231, .28), 0 8px 20px rgba(4, 17, 40, .25), inset 0 1px 0 rgba(255,255,255,.34);
+    }}
+    .brand-mark::after {{
+        content: "";
+        position: absolute;
+        inset: 5px;
+        border: 1px solid rgba(255,255,255,.25);
+        border-radius: 11px;
+        pointer-events: none;
     }}
     .stApp, .stApp p, .stApp label, .stApp [data-testid="stMarkdownContainer"] {{
         color: {theme["text"]} !important;
     }}
     h1, h2, h3, h4 {{ color: {theme["heading"]} !important; letter-spacing: -.025em; }}
+    [data-testid="stSidebar"] h4 {{ color: {theme["sidebar_heading"]} !important; }}
     [data-testid="stCaptionContainer"], .stCaption {{
         color: {theme["muted"]} !important;
     }}
@@ -346,27 +410,138 @@ st.markdown(
         animation: scanner-orbit-reverse 19s linear infinite;
     }}
     .sidebar-title {{
-        margin: 10px 0 8px;
-        color: {theme["muted"]};
+        margin: 12px 0 10px;
+        color: {theme["sidebar_accent"]};
         font-size: .72rem;
         font-weight: 800;
-        letter-spacing: .14em;
+        letter-spacing: .16em;
     }}
-    [data-testid="stSidebar"] [data-testid="stRadio"] label {{
-        padding: 9px 12px;
-        margin: 3px 0;
+    [data-testid="stSidebar"] label:has([role="switch"]) {{
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 8px 0 23px;
+        padding: 11px 13px;
+        border: 1px solid {theme["sidebar_border"]};
+        border-radius: 14px;
+        background: linear-gradient(115deg, {theme["sidebar_surface_start"]}, {theme["sidebar_surface_end"]});
+        box-shadow: 0 8px 20px rgba(0, 12, 28, .12), inset 0 1px 0 rgba(255,255,255,.05);
+    }}
+    [data-testid="stSidebar"] label:has([role="switch"]) > div:first-of-type {{
+        width: 40px;
+        height: 22px;
+        border: 1px solid {theme["sidebar_item_border"]};
+        border-radius: 999px;
+        background: {theme["sidebar_track"]};
+        box-shadow: inset 0 1px 3px rgba(0, 10, 25, .16);
+        transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
+    }}
+    [data-testid="stSidebar"] label:has([role="switch"])[data-selected="true"] > div:first-of-type {{
+        background: linear-gradient(120deg, {theme["sidebar_accent"]}, #547CF3);
+        border-color: {theme["sidebar_accent"]};
+        box-shadow: 0 0 12px {theme["sidebar_accent_soft"]};
+    }}
+    [data-testid="stSidebar"] label:has([role="switch"]) > div:first-of-type > div {{
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #FFFFFF;
+        box-shadow: 0 1px 4px rgba(0, 12, 28, .28);
+    }}
+    [data-testid="stSidebar"] label:has([role="switch"]) [data-testid="stMarkdownContainer"] p {{
+        color: {theme["sidebar_heading"]} !important;
+        font-size: .88rem;
+        font-weight: 650;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input) {{
+        display: flex;
+        align-items: center;
+        width: 100%;
+        min-height: 48px;
+        padding: 10px 13px;
+        margin: 7px 0;
         border: 1px solid transparent;
-        border-radius: 11px;
-        transition: background .16s ease, border-color .16s ease, transform .16s ease;
+        border-radius: 14px;
+        color: {theme["sidebar_icon"]} !important;
+        background: transparent;
+        transition: background .2s ease, border-color .2s ease, transform .2s ease, box-shadow .2s ease;
     }}
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {{
-        background: {theme["surface_alt"]};
-        border-color: {theme["border"]};
-        transform: translateX(2px);
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input)::before {{
+        content: "";
+        display: block;
+        flex: 0 0 20px;
+        width: 20px;
+        height: 20px;
+        margin-right: 12px;
+        background: currentColor;
+        mask-position: center;
+        mask-repeat: no-repeat;
+        mask-size: contain;
+        opacity: .84;
+        transition: color .2s ease, opacity .2s ease, transform .2s ease;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(1)::before {{
+        mask-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23ffffff'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Crect%20x='3'%20y='3'%20width='7'%20height='7'%20rx='1.4'/%3E%3Crect%20x='14'%20y='3'%20width='7'%20height='7'%20rx='1.4'/%3E%3Crect%20x='3'%20y='14'%20width='7'%20height='7'%20rx='1.4'/%3E%3Crect%20x='14'%20y='14'%20width='7'%20height='7'%20rx='1.4'/%3E%3C/svg%3E");
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(2)::before {{
+        mask-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23ffffff'%20stroke-width='1.7'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M12%203.5c-2.4-1.8-5.8-.2-6%202.6-2.6.8-3.2%204.1-1.5%206-1.8%202.1-.4%205.2%202.2%205.6.6%202.3%203.1%203%205.3%201.2m0-15.4c2.4-1.8%205.8-.2%206%202.6%202.6.8%203.2%204.1%201.5%206%201.8%202.1.4%205.2-2.2%205.6-.6%202.3-3.1%203-5.3%201.2M12%203.5v15.4'/%3E%3Cpath%20d='M7.3%207c1.4-.2%202.4.7%202.5%202m-3.6%203.5c1.3-.6%202.4-.2%203%201M16.7%207c-1.4-.2-2.4.7-2.5%202m3.6%203.5c-1.3-.6-2.4-.2-3%201'/%3E%3C/svg%3E");
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:nth-of-type(3)::before {{
+        mask-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23ffffff'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Ccircle%20cx='12'%20cy='12'%20r='9'/%3E%3Cpath%20d='M12%207v5l3.5%202'/%3E%3C/svg%3E");
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input):hover {{
+        background: {theme["sidebar_hover"]};
+        border-color: {theme["sidebar_item_border"]};
+        transform: translateX(3px);
+        box-shadow: 0 6px 16px rgba(0, 12, 28, .12);
     }}
     [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {{
-        background: {theme["accent_soft"]};
-        border-color: {theme["accent"]};
+        color: {theme["sidebar_heading"]} !important;
+        background: linear-gradient(112deg, {theme["nav_active_start"]}, {theme["nav_active_end"]});
+        border-color: {theme["sidebar_accent"]};
+        box-shadow: 0 8px 20px rgba(0, 12, 28, .14), inset 0 1px 0 rgba(255,255,255,.12);
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked)::before {{
+        color: {theme["sidebar_accent"]};
+        opacity: 1;
+        transform: scale(1.05);
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"] > div:first-of-type > div:first-of-type {{
+        border-color: {theme["sidebar_item_border"]} !important;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] > div:first-of-type > div:first-of-type > div:first-of-type {{
+        background: {theme["sidebar_accent"]} !important;
+        box-shadow: 0 0 8px {theme["sidebar_accent"]};
+    }}
+    [data-testid="stSidebar"] .brand-lockup small {{
+        color: {theme["sidebar_brand_subtitle"]} !important;
+    }}
+    [data-testid="stSidebar"] .sidebar-footer,
+    [data-testid="stSidebar"] .sidebar-footer span:not(.sidebar-footer-dot) {{
+        color: {theme["sidebar_muted"]} !important;
+    }}
+    [data-testid="stSidebar"] hr {{
+        margin: 18px 0 13px;
+        border-color: {theme["sidebar_border"]};
+        opacity: .72;
+    }}
+    .sidebar-footer {{
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 4px 12px;
+        color: {theme["sidebar_muted"]};
+        font-size: .72rem;
+        font-weight: 650;
+        letter-spacing: .02em;
+    }}
+    .sidebar-footer-dot {{
+        flex: 0 0 7px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: {theme["sidebar_accent"]};
+        box-shadow: 0 0 9px {theme["sidebar_accent"]};
     }}
     .hero-kicker, .section-kicker {{
         color: {theme["accent"]};
@@ -482,6 +657,26 @@ st.markdown(
         color: {theme["muted"]} !important;
         font-size: .88rem;
     }}
+    .analysis-saved-status {{
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        margin: 18px 0 4px;
+        padding: 14px 16px;
+        border: 1px solid {review_success_border};
+        border-radius: 14px;
+        background: {review_success_background};
+        color: {review_success_text} !important;
+        box-shadow: 0 8px 22px rgba(11, 80, 42, .12);
+        font-weight: 700;
+    }}
+    .analysis-saved-status svg {{
+        flex: 0 0 23px;
+        width: 23px;
+        height: 23px;
+        color: {review_success_icon};
+    }}
+    .analysis-saved-status span {{ color: {review_success_text} !important; }}
     .result-card {{
         padding: 22px 24px;
         margin: 12px 0 18px;
@@ -667,10 +862,132 @@ st.markdown(
     [data-testid="stSidebar"] label,
     [data-testid="stSidebar"] p,
     [data-testid="stSidebar"] span {{
-        color: {theme["text"]};
+        color: {theme["sidebar_text"]};
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"] p {{
+        color: {theme["sidebar_text"]} !important;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] p {{
+        color: {theme["sidebar_heading"]} !important;
     }}
     input, textarea, [data-baseweb="select"] * {{
         color: {theme["text"]} !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stMarkdownContainer"],
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stMarkdownContainer"] * {{
+        color: {theme["text"]} !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) h1,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) h2,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) h3,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) h4,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) label {{
+        color: {theme["heading"]} !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stCaptionContainer"],
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) .stCaption {{
+        color: {theme["muted"]} !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stTextArea"] textarea,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stTextInput"] input {{
+        background: #0B1B2A !important;
+        border: 1px solid #64748B !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+        caret-color: #FFFFFF !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stTextArea"] textarea::placeholder,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stTextInput"] input::placeholder {{
+        color: #CBD5E1 !important;
+        -webkit-text-fill-color: #CBD5E1 !important;
+        opacity: 1 !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stTextArea"] textarea:focus,
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stTextInput"] input:focus {{
+        border-color: #38BDF8 !important;
+        box-shadow: 0 0 0 2px rgba(56, 189, 248, .28) !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stAlert"] {{
+        background: #FEF3C7 !important;
+        border: 1px solid #F59E0B !important;
+        border-radius: 12px !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) [data-testid="stAlert"] * {{
+        color: #422006 !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) div.stButton > button {{
+        background: #0B5CAB !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+        border-color: #60A5FA !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) div.stButton > button * {{
+        background: transparent !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }}
+    [data-testid="stLayoutWrapper"]:has(.groq-explanation-scope) div.stButton > button:hover {{
+        background: #084C91 !important;
+    }}
+    [data-testid="stElementContainer"]:has(.groq-explanation-scope) {{
+        display: none !important;
+    }}
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) p,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) label,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) li {{
+        color: {review_text} !important;
+    }}
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) h1,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) h2,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) h3,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) h4,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) h5,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) h6,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) strong {{
+        color: {review_heading} !important;
+    }}
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .review-page-hero .hero-kicker,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .result-label {{
+        color: {review_accent} !important;
+    }}
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .review-page-hero p,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .review-upload-heading p,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .info-card p,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .review-status small,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .scan-info span,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .analysis-summary-card p,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .preview-meta,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .result-caption,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) [data-testid="stCaptionContainer"],
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) .stCaption {{
+        color: {review_muted} !important;
+    }}
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) div.stButton > button,
+    [data-testid="stMainBlockContainer"]:has(.brain-review-page-scope) div.stButton > button * {{
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }}
+    [data-testid="stElementContainer"]:has(.brain-review-page-scope) {{
+        display: none !important;
+    }}
+    @media (max-width: 1100px) {{
+        .hero {{ padding: 24px; }}
+        .hero-summary {{ gap: 16px; }}
+        .hero h1 {{
+            font-size: clamp(1.7rem, 2.4vw, 2.45rem);
+            text-wrap: balance;
+        }}
+        .hero .mri-visual,
+        .review-page-hero .mri-visual {{
+            flex-basis: 150px;
+            width: 150px;
+            height: 150px;
+        }}
+        .review-page-hero {{ gap: 18px; padding: 22px 24px; }}
+        .review-hero-copy h1 {{
+            font-size: clamp(1.65rem, 2.4vw, 2.2rem);
+            text-wrap: balance;
+        }}
     }}
     @media (max-width: 760px) {{
         [data-testid="stAppViewContainer"] .main .block-container {{ padding: 1.2rem 1rem 2rem; }}
@@ -706,6 +1023,15 @@ page = st.sidebar.radio(
     label_visibility="collapsed",
 )
 st.sidebar.divider()
+st.sidebar.markdown(
+    """
+    <div class="sidebar-footer">
+        <span class="sidebar-footer-dot"></span>
+        <span>AI-Powered MRI Review Workspace</span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource(show_spinner=False)
@@ -738,7 +1064,15 @@ def page_heading(title, subtitle):
     )
 
 
-def make_pdf(filename, predicted_class, image_bytes, analyzed_at):
+def make_pdf(
+    filename,
+    predicted_class,
+    image_bytes,
+    analyzed_at,
+    ai_explanation=None,
+    model_metrics=None,
+    model_confidence=None,
+):
     if not REPORTLAB_AVAILABLE:
         raise RuntimeError("PDF reports require the optional ReportLab dependency.")
 
@@ -879,35 +1213,195 @@ def make_pdf(filename, predicted_class, image_bytes, analyzed_at):
     for index, line in enumerate(disclaimer_lines):
         pdf.drawString(margin + 12, panel_bottom + panel_height - 28 - index * 12, line)
 
+    if ai_explanation and str(ai_explanation).strip():
+        footer_lines = simpleSplit(
+            AI_REPORT_DISCLAIMER, font_name, 8, content_width - 20
+        )
+        footer_height = 30 + len(footer_lines) * 10
+        content_floor = margin + footer_height + 12
+
+        def draw_ai_header():
+            pdf.setFillColor(white)
+            pdf.rect(0, 0, page_width, page_height, fill=1, stroke=0)
+            pdf.setFillColor(navy)
+            pdf.rect(0, page_height - 66, page_width, 66, fill=1, stroke=0)
+            pdf.setFillColor(teal)
+            pdf.rect(0, page_height - 66, 7, 66, fill=1, stroke=0)
+            pdf.setFillColor(white)
+            pdf.setFont(font_name, 15)
+            pdf.drawString(
+                margin,
+                page_height - 40,
+                "Groq AI-Powered Analysis Explanation",
+            )
+            pdf.setFillColor(muted)
+            pdf.setFont(font_name, 9)
+            pdf.drawString(
+                margin,
+                page_height - 88,
+                "Supplementary educational context for the local ML classification",
+            )
+            return page_height - 112
+
+        def draw_ai_footer():
+            pdf.setFillColor(pale)
+            pdf.roundRect(
+                margin,
+                margin,
+                content_width,
+                footer_height,
+                7,
+                fill=1,
+                stroke=0,
+            )
+            pdf.setFillColor(navy)
+            pdf.setFont(font_name, 8)
+            pdf.drawString(
+                margin + 10,
+                margin + footer_height - 13,
+                "MEDICAL DISCLAIMER",
+            )
+            pdf.setFillColor(muted)
+            for index, line in enumerate(footer_lines):
+                pdf.drawString(
+                    margin + 10,
+                    margin + footer_height - 25 - index * 10,
+                    line,
+                )
+
+        pdf.showPage()
+        y = draw_ai_header()
+
+        def ensure_ai_space(required_height):
+            nonlocal y
+            if y - required_height < content_floor:
+                draw_ai_footer()
+                pdf.showPage()
+                y = draw_ai_header()
+
+        def write_ai_heading(text):
+            nonlocal y
+            ensure_ai_space(30)
+            y -= 2
+            pdf.setFillColor(teal)
+            pdf.setFont(font_name, 11)
+            pdf.drawString(margin, y, text)
+            y -= 16
+
+        def write_ai_text(text, font_size=9, leading=13, indent=0):
+            nonlocal y
+            for line in simpleSplit(
+                str(text),
+                font_name,
+                font_size,
+                content_width - indent,
+            ):
+                ensure_ai_space(leading)
+                pdf.setFillColor(muted)
+                pdf.setFont(font_name, font_size)
+                pdf.drawString(margin + indent, y, line)
+                y -= leading
+
+        write_ai_heading("ML prediction result")
+        write_ai_text(f"Predicted category: {predicted_class}")
+        if isinstance(model_confidence, (int, float)) and not isinstance(
+            model_confidence, bool
+        ) and 0 <= float(model_confidence) <= 1:
+            write_ai_text(f"Model confidence: {float(model_confidence):.1%}")
+        else:
+            write_ai_text(
+                "Model confidence: Not available from the existing classifier."
+            )
+
+        write_ai_heading("Model-level evaluation metrics")
+        metric_labels = (
+            ("accuracy", "Accuracy"),
+            ("precision_macro", "Macro precision"),
+            ("recall_macro", "Macro recall"),
+            ("f1_macro", "Macro F1"),
+        )
+        metric_lines = []
+        if isinstance(model_metrics, dict):
+            for metric_name, label in metric_labels:
+                value = model_metrics.get(metric_name)
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and 0 <= float(value) <= 1
+                ):
+                    metric_lines.append(f"{label}: {float(value):.1%}")
+        if metric_lines:
+            write_ai_text("; ".join(metric_lines))
+            write_ai_text(
+                "These are held-out model evaluation results, not confidence "
+                "scores for this individual scan."
+            )
+        else:
+            write_ai_text("No model-level evaluation metrics are available.")
+
+        write_ai_heading("AI-generated explanation")
+        for raw_line in str(ai_explanation).splitlines():
+            line = raw_line.strip()
+            if not line:
+                ensure_ai_space(6)
+                y -= 6
+                continue
+            if line.startswith("#"):
+                heading = re.sub(r"^#+\s*", "", line).replace("**", "").strip()
+                write_ai_heading(heading)
+            elif re.match(r"^\d+[.)]\s+", line):
+                write_ai_heading(re.sub(r"^\d+[.)]\s+", "", line).replace("**", ""))
+            elif line.startswith(("- ", "* ")):
+                write_ai_text(f"- {line[2:].replace('**', '')}", indent=10)
+            else:
+                write_ai_text(line.replace("**", "").replace("`", ""))
+
+        write_ai_heading("Medical Disclaimer")
+        write_ai_text(AI_REPORT_DISCLAIMER)
+        draw_ai_footer()
+
     pdf.save()
     buffer.seek(0)
     return buffer.getvalue()
 
 
 def render_pdf_download(analysis, key):
-    if not REPORTLAB_AVAILABLE:
-        st.info(
-            "PDF download is unavailable because ReportLab is not installed. "
-            "Install the optional dependency with "
-            "`python -m pip install -r requirements-pdf.txt`."
+    with st.container(border=True):
+        st.markdown("#### PDF report")
+        st.caption(
+            "Includes the MRI preview, local prediction, and medical disclaimer. "
+            "The Groq explanation is included when available."
         )
-        return
-    try:
-        pdf_data = make_pdf(
-            analysis["filename"],
-            analysis["result"]["predicted_class"],
-            analysis["image_bytes"],
-            analysis["analyzed_at"],
-        )
-        st.download_button(
-            "Download PDF report",
-            data=pdf_data,
-            file_name="brain_mri_review_report.pdf",
-            mime="application/pdf",
-            key=key,
-        )
-    except Exception as exc:
-        st.error(f"Could not generate the PDF report: {exc}")
+        if not REPORTLAB_AVAILABLE:
+            st.info(
+                "PDF download is unavailable because ReportLab is not installed. "
+                "Install the optional dependency with "
+                "`python -m pip install -r requirements-pdf.txt`."
+            )
+            return
+        try:
+            pdf_data = make_pdf(
+                analysis["filename"],
+                analysis["result"]["predicted_class"],
+                analysis["image_bytes"],
+                analysis["analyzed_at"],
+                ai_explanation=analysis.get("ai_explanation"),
+                model_metrics=analysis.get("model_metrics"),
+                model_confidence=analysis["result"].get("confidence"),
+            )
+            st.download_button(
+                (
+                    "Download enhanced PDF report"
+                    if analysis.get("ai_explanation")
+                    else "Download PDF report"
+                ),
+                data=pdf_data,
+                file_name="brain_mri_review_report.pdf",
+                mime="application/pdf",
+                key=key,
+            )
+        except Exception as exc:
+            st.error(f"Could not generate the PDF report: {exc}")
 
 
 def render_analysis(analysis):
@@ -947,6 +1441,44 @@ def render_analysis(analysis):
         """,
         unsafe_allow_html=True,
     )
+    with st.container(border=True):
+        st.markdown(
+            '<span class="groq-explanation-scope" aria-hidden="true"></span>',
+            unsafe_allow_html=True,
+        )
+        st.markdown("#### Groq AI-Powered Analysis Explanation")
+        st.caption(
+            "Optional educational context based on the local model output. "
+            "It does not replace clinical interpretation."
+        )
+        if not is_groq_api_key_configured():
+            st.info(
+                "Optional Groq explanations are disabled until GROQ_API_KEY is set "
+                "in the project .env file."
+            )
+        if st.button(
+            "Generate AI Explanation",
+            key=f"groq_explanation_{analysis['analyzed_at']}",
+        ):
+            try:
+                with st.spinner("Generating educational explanation with Groq..."):
+                    explanation = generate_explanation(
+                        filename=analysis["filename"],
+                        predicted_class=analysis["result"]["predicted_class"],
+                        analyzed_at=analysis["analyzed_at"],
+                        model_metrics=analysis.get("model_metrics"),
+                        model_confidence=analysis["result"].get("confidence"),
+                    )
+                analysis["ai_explanation"] = explanation
+                st.session_state["latest_analysis"] = analysis
+            except GroqServiceError as exc:
+                st.warning(str(exc))
+
+        if analysis.get("ai_explanation"):
+            st.markdown(analysis["ai_explanation"])
+            st.caption(
+                "Privacy: the MRI image and original filename are not sent to Groq."
+            )
     render_pdf_download(analysis, key=f"pdf_{analysis['analyzed_at']}")
 
 
@@ -965,6 +1497,35 @@ def show_history_error():
         st.error(f"Could not load scan history: {history_error}")
 
 
+def mri_brain_visual():
+    return f"""
+    <div class="mri-visual" aria-hidden="true">
+        <svg viewBox="0 0 220 220" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+                <radialGradient id="brain-depth" cx="0" cy="0" r="1" gradientTransform="matrix(46 48 -46 42 79 78)" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="{theme["accent"]}" stop-opacity=".72"/>
+                    <stop offset="1" stop-color="{theme["surface_alt"]}" stop-opacity=".3"/>
+                </radialGradient>
+            </defs>
+            <circle cx="110" cy="110" r="96" stroke="{theme["accent"]}" stroke-opacity=".28"/>
+            <circle cx="110" cy="110" r="80" stroke="{theme["accent"]}" stroke-opacity=".4" stroke-dasharray="3 7"/>
+            <circle cx="110" cy="110" r="61" fill="{theme["accent"]}" fill-opacity=".12" stroke="{theme["accent"]}" stroke-opacity=".65"/>
+            <path d="M51 40H169C180 40 189 49 189 60V160C189 171 180 180 169 180H51C40 180 31 171 31 160V60C31 49 40 40 51 40Z"
+                  stroke="{theme["accent"]}" stroke-opacity=".38" stroke-width="1.5"/>
+            <path d="M31 110H46M174 110H189M110 40V55M110 165V180"
+                  stroke="{theme["accent"]}" stroke-opacity=".68" stroke-width="2" stroke-linecap="round"/>
+            <path d="M109 58C94 43 70 50 66 69C48 73 43 96 54 109C43 126 52 146 69 151C73 171 92 179 109 165V58Z"
+                  fill="url(#brain-depth)" stroke="{theme["heading"]}" stroke-width="2.4"/>
+            <path d="M111 58C126 43 150 50 154 69C172 73 177 96 166 109C177 126 168 146 151 151C147 171 128 179 111 165V58Z"
+                  fill="url(#brain-depth)" stroke="{theme["heading"]}" stroke-width="2.4"/>
+            <path d="M110 57V168M70 82C88 80 96 91 97 103M63 119C79 113 91 120 98 133M150 82C132 80 124 91 123 103M157 119C141 113 129 120 122 133"
+                  stroke="{theme["heading"]}" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="110" cy="110" r="5" fill="{theme["accent"]}"/>
+        </svg>
+    </div>
+    """.strip()
+
+
 def render_overview():
     st.markdown(
         f"""
@@ -976,30 +1537,7 @@ def render_overview():
                     <p>Review brain MRI scans in a focused workspace with clear, AI-assisted findings and recent activity.</p>
                     <div class="hero-note">✦ &nbsp; Imaging overview · Recent review activity</div>
                 </div>
-                <div class="mri-visual" aria-hidden="true">
-                    <svg viewBox="0 0 220 220" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <defs>
-                            <radialGradient id="brain-depth" cx="0" cy="0" r="1" gradientTransform="matrix(46 48 -46 42 79 78)" gradientUnits="userSpaceOnUse">
-                                <stop stop-color="{theme["accent"]}" stop-opacity=".72"/>
-                                <stop offset="1" stop-color="{theme["surface_alt"]}" stop-opacity=".3"/>
-                            </radialGradient>
-                        </defs>
-                        <circle cx="110" cy="110" r="96" stroke="{theme["accent"]}" stroke-opacity=".28"/>
-                        <circle cx="110" cy="110" r="80" stroke="{theme["accent"]}" stroke-opacity=".4" stroke-dasharray="3 7"/>
-                        <circle cx="110" cy="110" r="61" fill="{theme["accent"]}" fill-opacity=".12" stroke="{theme["accent"]}" stroke-opacity=".65"/>
-                        <path d="M51 40H169C180 40 189 49 189 60V160C189 171 180 180 169 180H51C40 180 31 171 31 160V60C31 49 40 40 51 40Z"
-                              stroke="{theme["accent"]}" stroke-opacity=".38" stroke-width="1.5"/>
-                        <path d="M31 110H46M174 110H189M110 40V55M110 165V180"
-                              stroke="{theme["accent"]}" stroke-opacity=".68" stroke-width="2" stroke-linecap="round"/>
-                        <path d="M109 58C94 43 70 50 66 69C48 73 43 96 54 109C43 126 52 146 69 151C73 171 92 179 109 165V58Z"
-                              fill="url(#brain-depth)" stroke="{theme["heading"]}" stroke-width="2.4"/>
-                        <path d="M111 58C126 43 150 50 154 69C172 73 177 96 166 109C177 126 168 146 151 151C147 171 128 179 111 165V58Z"
-                              fill="url(#brain-depth)" stroke="{theme["heading"]}" stroke-width="2.4"/>
-                        <path d="M110 57V168M70 82C88 80 96 91 97 103M63 119C79 113 91 120 98 133M150 82C132 80 124 91 123 103M157 119C141 113 129 120 122 133"
-                              stroke="{theme["heading"]}" stroke-width="2" stroke-linecap="round"/>
-                        <circle cx="110" cy="110" r="5" fill="{theme["accent"]}"/>
-                    </svg>
-                </div>
+                {mri_brain_visual()}
             </div>
             <div class="hero-expanded">
                 Use <strong>Brain MRI Review</strong> to review an uploaded scan, or open
@@ -1121,6 +1659,10 @@ def render_overview():
 
 def render_upload():
     st.markdown(
+        '<span class="brain-review-page-scope" aria-hidden="true"></span>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
         f"""
         <section class="review-page-hero">
             <div class="review-hero-copy">
@@ -1133,30 +1675,7 @@ def render_upload():
                     <span>Review-ready output</span>
                 </div>
             </div>
-            <div class="mri-visual" aria-hidden="true">
-                <svg viewBox="0 0 220 220" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <defs>
-                        <radialGradient id="brain-depth" cx="0" cy="0" r="1" gradientTransform="matrix(46 48 -46 42 79 78)" gradientUnits="userSpaceOnUse">
-                            <stop stop-color="{theme["accent"]}" stop-opacity=".72"/>
-                            <stop offset="1" stop-color="{theme["surface_alt"]}" stop-opacity=".3"/>
-                        </radialGradient>
-                    </defs>
-                    <circle cx="110" cy="110" r="96" stroke="{theme["accent"]}" stroke-opacity=".28"/>
-                    <circle cx="110" cy="110" r="80" stroke="{theme["accent"]}" stroke-opacity=".4" stroke-dasharray="3 7"/>
-                    <circle cx="110" cy="110" r="61" fill="{theme["accent"]}" fill-opacity=".12" stroke="{theme["accent"]}" stroke-opacity=".65"/>
-                    <path d="M51 40H169C180 40 189 49 189 60V160C189 171 180 180 169 180H51C40 180 31 171 31 160V60C31 49 40 40 51 40Z"
-                          stroke="{theme["accent"]}" stroke-opacity=".38" stroke-width="1.5"/>
-                    <path d="M31 110H46M174 110H189M110 40V55M110 165V180"
-                          stroke="{theme["accent"]}" stroke-opacity=".68" stroke-width="2" stroke-linecap="round"/>
-                    <path d="M109 58C94 43 70 50 66 69C48 73 43 96 54 109C43 126 52 146 69 151C73 171 92 179 109 165V58Z"
-                          fill="url(#brain-depth)" stroke="{theme["heading"]}" stroke-width="2.4"/>
-                    <path d="M111 58C126 43 150 50 154 69C172 73 177 96 166 109C177 126 168 146 151 151C147 171 128 179 111 165V58Z"
-                          fill="url(#brain-depth)" stroke="{theme["heading"]}" stroke-width="2.4"/>
-                    <path d="M110 57V168M70 82C88 80 96 91 97 103M63 119C79 113 91 120 98 133M150 82C132 80 124 91 123 103M157 119C141 113 129 120 122 133"
-                          stroke="{theme["heading"]}" stroke-width="2" stroke-linecap="round"/>
-                    <circle cx="110" cy="110" r="5" fill="{theme["accent"]}"/>
-                </svg>
-            </div>
+            {mri_brain_visual()}
         </section>
         """,
         unsafe_allow_html=True,
@@ -1240,15 +1759,21 @@ def render_upload():
                     artifact = get_artifact()
                     result = predict_image(image_bytes, artifact)
                     save_history(uploaded.name, result)
+                    metrics_by_model = artifact.get("metrics", {})
+                    selected_metrics = (
+                        metrics_by_model.get(result.get("selected_model"), {})
+                        if isinstance(metrics_by_model, dict)
+                        else {}
+                    )
                     analysis = {
                         "filename": uploaded.name,
                         "image_bytes": image_bytes,
                         "result": result,
+                        "model_metrics": selected_metrics,
                         "analyzed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     }
                     st.session_state["latest_analysis"] = analysis
                     load_recent_history.clear()
-                st.success("Analysis completed and saved to local scan history.")
             except Exception as exc:
                 st.error(f"Could not analyze this MRI scan: {exc}")
 
@@ -1259,6 +1784,19 @@ def render_upload():
             unsafe_allow_html=True,
         )
         render_analysis(analysis)
+        st.markdown(
+            """
+            <div class="analysis-saved-status" role="status">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9.25" stroke="currentColor" stroke-width="1.8"/>
+                    <path d="m7.8 12.2 2.7 2.7 5.8-6" stroke="currentColor"
+                          stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>Analysis completed and saved to local scan history.</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 def render_history():
